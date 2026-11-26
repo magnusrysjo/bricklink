@@ -1,0 +1,260 @@
+{% extends "base.html" %}
+{% block title %}Stockroom – BrickLink{% endblock %}
+{% block content %}
+<div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
+  <h2 class="mb-0">Stockroom <span id="srSummary" class="text-muted fs-5 fw-normal"></span></h2>
+  <button class="btn btn-sm btn-outline-secondary" id="srReload">Läs in igen</button>
+</div>
+<p class="text-muted">
+  Allt som ligger i Stockroom och därför inte syns i butiken. Ta bort ett antal delar,
+  radera hela poster eller flytta dem till butiken.
+</p>
+
+<div class="sr-toolbar sticky-top bg-body py-2 mb-2 d-flex flex-wrap align-items-center gap-2">
+  <input type="text" id="srFilter" class="form-control form-control-sm" style="max-width:280px"
+         placeholder="Sök nummer, namn, färg eller anmärkning…">
+  <span id="srCount" class="small text-muted"></span>
+  <span class="ms-auto d-flex align-items-center gap-2">
+    <span id="srSelected" class="small text-muted"></span>
+    <button class="btn btn-sm btn-outline-success" id="srMoveSelected" disabled>Flytta markerade till butiken</button>
+    <button class="btn btn-sm btn-danger" id="srDeleteSelected" disabled>Radera markerade poster</button>
+  </span>
+</div>
+
+<div id="srStatus" class="small mb-2"></div>
+
+<div class="table-responsive">
+  <table class="table table-hover align-middle bg-white shadow-sm" id="srTable">
+    <thead class="table-light">
+      <tr>
+        <th style="width:36px"><input type="checkbox" class="form-check-input" id="srAll" title="Markera alla som visas"></th>
+        <th style="width:52px"></th>
+        <th>Artikel</th>
+        <th>Färg</th>
+        <th class="text-end" style="width:70px">Antal</th>
+        <th>Anmärkning</th>
+        <th style="width:190px">Ta bort antal</th>
+        <th style="width:110px"></th>
+      </tr>
+    </thead>
+    <tbody><tr><td colspan="8" class="text-muted">Laddar…</td></tr></tbody>
+  </table>
+</div>
+
+<style>
+  .sr-toolbar { z-index: 1020; border-bottom: 1px solid #dee2e6; }
+  .sr-row.removed td { opacity: .4; text-decoration: line-through; }
+  .sr-img { width: 44px; height: 44px; object-fit: contain; }
+</style>
+
+<script>
+const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+const tbody = document.querySelector('#srTable tbody');
+const statusEl = document.getElementById('srStatus');
+let lots = [];
+
+function imgUrl(l) {
+  const no = encodeURIComponent(l.item.no);
+  switch (l.item.type) {
+    case 'MINIFIG': return `https://img.bricklink.com/M/${no}.jpg`;
+    case 'SET': return `https://img.bricklink.com/S/${no}.gif`;
+    case 'GEAR': return `https://img.bricklink.com/G/${no}.jpg`;
+    case 'BOOK': return `https://img.bricklink.com/B/${no}.jpg`;
+    default: return `https://img.bricklink.com/P/${l.color_id || 0}/${no}.jpg`;
+  }
+}
+
+function setStatus(text, cls) {
+  statusEl.textContent = text;
+  statusEl.className = 'small mb-2 ' + (cls || 'text-muted');
+}
+
+function rowHtml(l) {
+  return `<tr class="sr-row" data-id="${l.inventory_id}">
+    <td><input type="checkbox" class="form-check-input sr-check"></td>
+    <td><img class="sr-img" src="${imgUrl(l)}" referrerpolicy="no-referrer" onerror="this.style.visibility='hidden'"></td>
+    <td><strong>${esc(l.item.no)}</strong> <span class="badge bg-light text-secondary border">${esc(l.item.type)}</span><br>
+        <small class="text-muted">${esc(l.item.name)}</small></td>
+    <td>${esc(l.color_name || '–')}</td>
+    <td class="text-end fw-bold sr-qty">${l.quantity}</td>
+    <td class="small">${esc(l.remarks || '–')}</td>
+    <td>
+      <div class="input-group input-group-sm">
+        <input type="number" class="form-control sr-remove-qty" min="1" max="${l.quantity}" value="1" aria-label="Antal att ta bort">
+        <button class="btn btn-outline-danger sr-remove" type="button">Ta bort</button>
+      </div>
+    </td>
+    <td class="text-end text-nowrap">
+      <button class="btn btn-sm btn-outline-success sr-move" type="button" title="Flytta posten till butiken">Till butik</button>
+      <button class="btn btn-sm btn-outline-danger sr-delete" type="button" title="Radera hela posten">✕</button>
+    </td>
+  </tr>`;
+}
+
+function visibleRows() {
+  return [...tbody.querySelectorAll('.sr-row')].filter(tr => tr.style.display !== 'none');
+}
+
+function updateSummary() {
+  const total = lots.reduce((n, l) => n + l.quantity, 0);
+  document.getElementById('srSummary').textContent = `${lots.length} poster · ${total} delar`;
+  document.getElementById('srCount').textContent =
+    `${visibleRows().length} av ${tbody.querySelectorAll('.sr-row').length} poster visas`;
+  const selected = tbody.querySelectorAll('.sr-row:not(.removed) .sr-check:checked').length;
+  document.getElementById('srSelected').textContent = selected ? `${selected} markerade` : '';
+  document.getElementById('srDeleteSelected').disabled = !selected;
+  document.getElementById('srMoveSelected').disabled = !selected;
+}
+
+function applyFilter() {
+  const q = document.getElementById('srFilter').value.trim().toLowerCase();
+  for (const tr of tbody.querySelectorAll('.sr-row')) {
+    const l = lots.find(x => x.inventory_id === Number(tr.dataset.id));
+    const hay = l ? [l.item.no, l.item.name, l.color_name, l.remarks].join(' ').toLowerCase() : '';
+    tr.style.display = !q || hay.includes(q) ? '' : 'none';
+  }
+  updateSummary();
+}
+
+async function load() {
+  setStatus('Hämtar lagret från BrickLink…');
+  tbody.innerHTML = '<tr><td colspan="8" class="text-muted">Laddar…</td></tr>';
+  try {
+    const resp = await fetch('/api/inventory');
+    const data = await resp.json();
+    if (!resp.ok || data.error) throw new Error(data.error || resp.statusText);
+    lots = data.filter(l => l.is_stock_room)
+      .sort((a, b) => a.item.no.localeCompare(b.item.no, 'sv', { numeric: true }) ||
+                      (a.color_name || '').localeCompare(b.color_name || '', 'sv'));
+    tbody.innerHTML = lots.length ? lots.map(rowHtml).join('')
+      : '<tr><td colspan="8" class="text-muted">Inget ligger i Stockroom.</td></tr>';
+    document.getElementById('srAll').checked = false;
+    setStatus('');
+    applyFilter();
+  } catch (err) {
+    tbody.innerHTML = '';
+    setStatus('Kunde inte hämta lagret: ' + err.message, 'text-danger');
+  }
+}
+
+function markRemoved(tr) {
+  tr.classList.add('removed');
+  tr.querySelectorAll('input, button').forEach(el => { el.disabled = true; });
+  tr.querySelector('.sr-check').checked = false;
+  lots = lots.filter(l => l.inventory_id !== Number(tr.dataset.id));
+}
+
+async function api(url, options) {
+  const resp = await fetch(url, options);
+  const d = await resp.json().catch(() => ({}));
+  if (!resp.ok || d.error) {
+    const err = new Error(d.error || resp.statusText);
+    err.data = d;
+    throw err;
+  }
+  return d;
+}
+
+function showQty(tr, lot, qty) {
+  lot.quantity = qty;
+  tr.querySelector('.sr-qty').textContent = qty;
+  const input = tr.querySelector('.sr-remove-qty');
+  input.max = qty;
+  input.value = 1;
+}
+
+async function removeQty(tr) {
+  const lot = lots.find(l => l.inventory_id === Number(tr.dataset.id));
+  const input = tr.querySelector('.sr-remove-qty');
+  const qty = parseInt(input.value, 10);
+  if (!(qty >= 1)) { input.classList.add('is-invalid'); return; }
+  input.classList.remove('is-invalid');
+  if (qty >= lot.quantity && !confirm(`Det tar bort alla ${lot.quantity} st av ${lot.item.no}, och posten raderas. Fortsätta?`)) return;
+  tr.querySelectorAll('button').forEach(b => { b.disabled = true; });
+  try {
+    const d = await api(`/api/inventory/${lot.inventory_id}/remove`, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ quantity: qty })
+    });
+    if (d.remaining === 0) {
+      markRemoved(tr);
+      setStatus(`${lot.item.no}: alla delar borttagna, posten är raderad.`, 'text-success');
+    } else {
+      showQty(tr, lot, d.remaining);
+      setStatus(`${lot.item.no}: tog bort ${qty} st, ${d.remaining} kvar.`, 'text-success');
+    }
+  } catch (err) {
+    // Servern skickar med det verkliga saldot när lagret ändrats sedan sidan laddades
+    if (err.data && typeof err.data.remaining === 'number') showQty(tr, lot, err.data.remaining);
+    setStatus(`${lot.item.no}: ${err.message}. Ingenting togs bort.`, 'text-danger');
+  } finally {
+    if (!tr.classList.contains('removed')) tr.querySelectorAll('button').forEach(b => { b.disabled = false; });
+    updateSummary();
+  }
+}
+
+// Kör en åtgärd på flera poster efter varandra och rapportera resultatet
+async function bulk(rows, action, doneText) {
+  let ok = 0, failed = [];
+  for (const tr of rows) {
+    const lot = lots.find(l => l.inventory_id === Number(tr.dataset.id));
+    try { await action(lot); markRemoved(tr); ok++; }
+    catch (err) { failed.push(`${lot.item.no}: ${err.message}`); }
+    setStatus(`${ok} av ${rows.length} klara…`);
+  }
+  setStatus(`${ok} ${ok === 1 ? 'post' : 'poster'} ${doneText}.` + (failed.length ? ` Misslyckades: ${failed.join('; ')}` : ''),
+            failed.length ? 'text-danger' : 'text-success');
+  updateSummary();
+}
+
+const deleteLot = lot => api(`/api/inventory/${lot.inventory_id}`, { method: 'DELETE' });
+const moveLot = lot => api(`/api/inventory/${lot.inventory_id}`, {
+  method: 'PUT', headers: {'Content-Type': 'application/json'},
+  body: JSON.stringify({ is_stock_room: false })
+});
+
+tbody.addEventListener('click', async (e) => {
+  const tr = e.target.closest('.sr-row');
+  if (!tr || tr.classList.contains('removed')) return;
+  const lot = lots.find(l => l.inventory_id === Number(tr.dataset.id));
+  if (e.target.closest('.sr-remove')) return removeQty(tr);
+  if (e.target.closest('.sr-delete')) {
+    if (!confirm(`Radera hela posten ${lot.item.no} (${lot.quantity} st)?`)) return;
+    return bulk([tr], deleteLot, 'raderade');
+  }
+  if (e.target.closest('.sr-move')) return bulk([tr], moveLot, 'flyttade till butiken');
+});
+tbody.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.classList.contains('sr-remove-qty')) {
+    e.preventDefault();
+    removeQty(e.target.closest('.sr-row'));
+  }
+});
+tbody.addEventListener('change', e => { if (e.target.classList.contains('sr-check')) updateSummary(); });
+
+document.getElementById('srAll').addEventListener('change', e => {
+  visibleRows().filter(tr => !tr.classList.contains('removed'))
+    .forEach(tr => { tr.querySelector('.sr-check').checked = e.target.checked; });
+  updateSummary();
+});
+
+const selectedRows = () => [...tbody.querySelectorAll('.sr-row:not(.removed)')]
+  .filter(tr => tr.querySelector('.sr-check').checked);
+
+document.getElementById('srDeleteSelected').addEventListener('click', () => {
+  const rows = selectedRows();
+  const parts = rows.reduce((n, tr) => n + (lots.find(l => l.inventory_id === Number(tr.dataset.id))?.quantity || 0), 0);
+  if (!confirm(`Radera ${rows.length} poster (${parts} delar) från Stockroom? Det går inte att ångra.`)) return;
+  bulk(rows, deleteLot, 'raderade');
+});
+document.getElementById('srMoveSelected').addEventListener('click', () => {
+  const rows = selectedRows();
+  if (!confirm(`Flytta ${rows.length} poster till butiken så att de blir till salu?`)) return;
+  bulk(rows, moveLot, 'flyttade till butiken');
+});
+document.getElementById('srFilter').addEventListener('input', applyFilter);
+document.getElementById('srReload').addEventListener('click', load);
+
+load();
+</script>
+{% endblock %}

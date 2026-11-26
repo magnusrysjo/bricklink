@@ -604,6 +604,38 @@ def api_update_item(inventory_id):
         return jsonify({"error": str(e)}), 500
 
 
+@app.route("/stockroom")
+def stockroom():
+    return render_template("stockroom.html")
+
+
+@app.route("/api/inventory/<int:inventory_id>/remove", methods=["POST"])
+def api_remove_from_lot(inventory_id):
+    """Dra av ett antal delar från en lagerpost utifrån det aktuella saldot hos BrickLink.
+
+    Når posten noll tas den bort helt.
+    """
+    data = request.get_json(silent=True) or {}
+    try:
+        qty = int(data.get("quantity"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Ogiltigt antal"}), 400
+    if qty <= 0:
+        return jsonify({"error": "Antalet måste vara minst 1"}), 400
+    try:
+        current = int(bl.get_inventory_item(inventory_id).get("quantity", 0))
+        if qty > current:
+            return jsonify({"error": f"Posten har bara {current} st", "remaining": current}), 409
+        remaining = current - qty
+        if remaining == 0:
+            bl.delete_inventory_item(inventory_id)
+        else:
+            bl.update_inventory_item(inventory_id, quantity=remaining)
+        return jsonify({"ok": True, "remaining": remaining})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 404 if "BrickLink 404" in str(e) else 500
+
+
 @app.route("/api/inventory/<int:inventory_id>", methods=["DELETE"])
 def api_delete_item(inventory_id):
     try:
