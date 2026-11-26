@@ -87,6 +87,49 @@
     </select>
   </label>
   <span id="resultCount" class="text-muted small"></span>
+  <button type="button" class="btn btn-sm btn-outline-primary ms-auto" id="wantedAddVisible"
+          title="Lägg saknade delar för alla figurer som visas just nu i önskelistan">Saknade delar för visade figurer → Önskelista</button>
+</div>
+
+<div class="card shadow-sm mb-3" id="wantedCard">
+  <div class="card-body">
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+      <h5 class="card-title mb-0 me-auto">Önskelista för BrickLink <span id="wantedSummary" class="text-muted fs-6 fw-normal"></span></h5>
+      <span id="wantedSaveState" class="small text-muted"></span>
+    </div>
+    <div id="wantedEmpty" class="small text-muted">
+      Tom. Klicka <strong>→ Önskelista</strong> på en figur för att lägga till delarna som saknas,
+      eller lägg till för alla figurer som visas med knappen bland filtren.
+    </div>
+    <div id="wantedBody" style="display:none">
+      <div class="table-responsive" style="max-height:340px; overflow-y:auto">
+        <table class="table table-sm align-middle mb-2">
+          <thead class="table-light" style="position:sticky; top:0; z-index:1">
+            <tr><th style="width:44px"></th><th>Del</th><th>Till figur</th><th style="width:90px">Antal</th><th style="width:40px"></th></tr>
+          </thead>
+          <tbody id="wantedRows"></tbody>
+        </table>
+      </div>
+      <div class="d-flex flex-wrap align-items-center gap-2">
+        <label class="d-flex align-items-center gap-2 mb-0 small">Skick
+          <select id="wantedCond" class="form-select form-select-sm" style="width:auto">
+            <option value="X">Valfritt</option>
+            <option value="U">Begagnad</option>
+            <option value="N">Ny</option>
+          </select>
+        </label>
+        <button class="btn btn-sm btn-primary" id="wantedCopy">Kopiera XML</button>
+        <button class="btn btn-sm btn-outline-primary" id="wantedDownload">Ladda ner .xml</button>
+        <a class="btn btn-sm btn-outline-secondary" href="https://www.bricklink.com/v2/wanted/upload.page" target="_blank" rel="noopener">Öppna BrickLinks uppladdning ↗</a>
+        <button class="btn btn-sm btn-outline-danger ms-auto" id="wantedClear">Töm listan</button>
+      </div>
+      <div class="form-text">
+        Så här: 1. <strong>Kopiera XML</strong>. 2. <strong>Öppna BrickLinks uppladdning</strong>.
+        3. Klistra in, välj vilken wanted-lista delarna ska till och ladda upp.
+      </div>
+      <div id="wantedMsg" class="small mt-1"></div>
+    </div>
+  </div>
 </div>
 
 <div id="results"></div>
@@ -231,6 +274,7 @@ function missingCostHtml(fig) {
 }
 
 function updatePriceEls() {
+  if (typeof wanted !== 'undefined' && wanted.length) updateWantedSummary();
   document.querySelectorAll('[data-price-key]').forEach(el => {
     const key = el.dataset.priceKey;
     el.innerHTML = el.classList.contains('part-price') ? partPriceHtml(key) : priceHtml(key);
@@ -384,6 +428,7 @@ function render() {
   } else {
     rows.sort((a, b) => a.ev.missing.length - b.ev.missing.length || a.fig.name.localeCompare(b.fig.name, 'sv'));
   }
+  visibleFigNos = rows.map(r => r.fig.no);
 
   document.getElementById('resultCount').textContent =
     `${rows.length} figurer visas · ${[...figs.values()].filter(f => f.groups.length && !evaluate(f).missing.length).length} kompletta totalt`;
@@ -405,6 +450,7 @@ function render() {
               ${owned ? `<span class="badge bg-secondary">${owned} st som hel figur i lager</span>` : ''}
               <span class="ms-auto d-flex gap-2 align-items-center">
                 <button type="button" class="btn btn-link btn-sm p-0 add-fig-parts" data-no="${esc(fig.no)}">Lägg till delar →</button>
+                ${ev.missing.length ? wantedButton(fig, ev) : ''}
                 <button type="button" class="btn btn-sm ${ev.missing.length ? 'btn-outline-danger' : 'btn-danger'} build-fig" data-no="${esc(fig.no)}">Bygg &amp; sälj</button>
               </span>
             </div>
@@ -683,6 +729,8 @@ document.getElementById('addFigSubmit').addEventListener('click', async (e) => {
 document.getElementById('results').addEventListener('click', e => {
   const build = e.target.closest('.build-fig');
   if (build) { openBuild(build.dataset.no); return; }
+  const want = e.target.closest('.want-fig');
+  if (want) { addFigsToWanted([want.dataset.no]); return; }
   const btn = e.target.closest('.add-fig-parts');
   if (!btn) return;
   searchFig(btn.dataset.no);
@@ -875,5 +923,188 @@ document.getElementById('buildConfirm').addEventListener('click', async () => {
     updateBuildButton();
   }
 });
+// ---- Önskelista som exporteras till en wanted-lista på BrickLink (XML) ----
+let wanted = [];          // [{type, no, color_id, name, qty, figs}]
+let visibleFigNos = [];
+const wantedKey = w => `${w.type}|${w.no}|${w.color_id}`;
+const TYPE_LETTER = { PART: 'P', MINIFIG: 'M', SET: 'S', GEAR: 'G', BOOK: 'B', CATALOG: 'C', INSTRUCTION: 'I', ORIGINAL_BOX: 'O' };
+
+function figInWanted(fig, ev) {
+  return ev.missing.every(p => {
+    const w = wanted.find(x => wantedKey(x) === keyOf(p));
+    return w && w.figs.includes(fig.no);
+  });
+}
+
+function wantedButton(fig, ev) {
+  return figInWanted(fig, ev)
+    ? `<span class="badge bg-primary-subtle text-primary-emphasis border border-primary-subtle">✓ I önskelistan</span>`
+    : `<button type="button" class="btn btn-sm btn-outline-primary want-fig" data-no="${esc(fig.no)}">→ Önskelista</button>`;
+}
+
+// Lägg figurernas saknade delar i listan; samma del från flera figurer summeras
+function addFigsToWanted(nos) {
+  let added = 0;
+  for (const no of nos) {
+    const fig = figs.get(no);
+    if (!fig) continue;
+    for (const p of evaluate(fig).missing) {
+      let w = wanted.find(x => wantedKey(x) === keyOf(p));
+      if (w && w.figs.includes(no)) continue;
+      if (!w) {
+        w = { type: p.type, no: p.no, color_id: p.color_id || 0, name: p.name, qty: 0, figs: [] };
+        wanted.push(w);
+      }
+      w.qty += missingQty(p);
+      w.figs.push(no);
+      added++;
+    }
+  }
+  renderWanted();
+  saveWanted();
+  render();
+  setWantedMsg(added ? `${added} rader lades till i önskelistan.` : 'Delarna fanns redan i önskelistan.', 'text-success');
+  if (added) document.getElementById('wantedCard').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function setWantedMsg(text, cls) {
+  const el = document.getElementById('wantedMsg');
+  el.textContent = text;
+  el.className = 'small mt-1 ' + (cls || 'text-muted');
+}
+
+function updateWantedSummary() {
+  const total = wanted.reduce((n, w) => n + w.qty, 0);
+  let cost = 0, priced = 0, currency = '';
+  for (const w of wanted) {
+    const pr = prices.get(pkey(w.type, w.no, w.color_id));
+    if (pr && pr.avg_price) { cost += pr.avg_price * w.qty; priced++; currency = pr.currency; }
+  }
+  document.getElementById('wantedSummary').textContent = wanted.length
+    ? `${wanted.length} rader · ${total} delar` +
+      (priced ? ` · ca ${cost.toFixed(2)} ${currency}${priced < wanted.length ? ' (för de med känt pris)' : ''}` : '')
+    : '';
+}
+
+function renderWanted() {
+  const rows = document.getElementById('wantedRows');
+  updateWantedSummary();
+  document.getElementById('wantedEmpty').style.display = wanted.length ? 'none' : '';
+  document.getElementById('wantedBody').style.display = wanted.length ? '' : 'none';
+  rows.innerHTML = wanted.map((w, i) => `
+    <tr data-i="${i}">
+      <td><img src="${partImg(w)}" width="36" height="36" style="object-fit:contain" referrerpolicy="no-referrer" onerror="this.style.visibility='hidden'"></td>
+      <td><a href="${esc(bricklinkUrl(w))}" target="_blank" rel="noopener"><strong>${esc(w.no)}</strong></a>
+          ${esc(colorNames[w.color_id] || '')}<br><small class="text-muted">${esc(w.name)}</small></td>
+      <td class="small">${w.figs.map(esc).join(', ')}</td>
+      <td><input type="number" class="form-control form-control-sm wanted-qty" min="1" value="${w.qty}"></td>
+      <td><button type="button" class="btn btn-sm btn-outline-danger wanted-del" title="Ta bort raden">✕</button></td>
+    </tr>`).join('');
+}
+
+let wantedSaveTimer = null;
+function saveWanted() {
+  const state = document.getElementById('wantedSaveState');
+  state.textContent = 'Sparar…';
+  clearTimeout(wantedSaveTimer);
+  wantedSaveTimer = setTimeout(async () => {
+    try {
+      const resp = await fetch('/api/wanted', {
+        method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(wanted)
+      });
+      const d = await resp.json().catch(() => ({}));
+      if (!resp.ok || d.error) throw new Error(d.error || resp.statusText);
+      state.textContent = '✓ Sparad';
+    } catch (err) {
+      state.textContent = '✗ Kunde inte spara: ' + err.message;
+    }
+  }, 400);
+}
+
+const xmlEsc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+// BrickLinks XML-format för uppladdning av wanted-listor
+function wantedXml() {
+  const cond = document.getElementById('wantedCond').value;
+  const items = wanted.map(w => {
+    const lines = [
+      `    <ITEMTYPE>${TYPE_LETTER[w.type] || 'P'}</ITEMTYPE>`,
+      `    <ITEMID>${xmlEsc(w.no)}</ITEMID>`,
+    ];
+    if (w.type === 'PART') lines.push(`    <COLOR>${w.color_id || 0}</COLOR>`);
+    lines.push(`    <MINQTY>${w.qty}</MINQTY>`);
+    if (cond === 'N' || cond === 'U') lines.push(`    <CONDITION>${cond}</CONDITION>`);
+    if (w.figs.length) lines.push(`    <REMARKS>${xmlEsc(('För ' + w.figs.join(', ')).slice(0, 250))}</REMARKS>`);
+    lines.push('    <NOTIFY>N</NOTIFY>');
+    return '  <ITEM>\n' + lines.join('\n') + '\n  </ITEM>';
+  });
+  return '<INVENTORY>\n' + items.join('\n') + '\n</INVENTORY>\n';
+}
+
+document.getElementById('wantedRows').addEventListener('change', e => {
+  if (!e.target.classList.contains('wanted-qty')) return;
+  const w = wanted[Number(e.target.closest('tr').dataset.i)];
+  const qty = parseInt(e.target.value, 10);
+  if (!(qty >= 1)) { e.target.value = w.qty; return; }
+  w.qty = qty;
+  renderWanted();
+  saveWanted();
+});
+document.getElementById('wantedRows').addEventListener('click', e => {
+  if (!e.target.classList.contains('wanted-del')) return;
+  wanted.splice(Number(e.target.closest('tr').dataset.i), 1);
+  renderWanted();
+  saveWanted();
+  render();
+});
+document.getElementById('wantedClear').addEventListener('click', () => {
+  if (!confirm(`Tömma önskelistan (${wanted.length} rader)?`)) return;
+  wanted = [];
+  renderWanted();
+  saveWanted();
+  render();
+  setWantedMsg('');
+});
+document.getElementById('wantedAddVisible').addEventListener('click', () => {
+  const nos = visibleFigNos.filter(no => evaluate(figs.get(no)).missing.length);
+  if (!nos.length) { setWantedMsg('Ingen av figurerna som visas saknar delar.'); return; }
+  if (nos.length > 10 && !confirm(`Lägga saknade delar för ${nos.length} figurer i önskelistan?`)) return;
+  addFigsToWanted(nos);
+});
+document.getElementById('wantedCopy').addEventListener('click', async () => {
+  const xml = wantedXml();
+  try {
+    await navigator.clipboard.writeText(xml);
+    setWantedMsg(`XML för ${wanted.length} rader är kopierad. Klistra in den på BrickLinks uppladdningssida.`, 'text-success');
+  } catch {
+    // Reserv om urklipp inte är tillåtet: visa texten markerad så den kan kopieras för hand
+    const ta = document.createElement('textarea');
+    ta.value = xml; ta.className = 'form-control form-control-sm mt-2'; ta.rows = 6;
+    document.getElementById('wantedMsg').replaceChildren(
+      document.createTextNode('Kunde inte kopiera automatiskt. Markera texten nedan och kopiera den:'), ta);
+    ta.select();
+  }
+});
+document.getElementById('wantedDownload').addEventListener('click', () => {
+  const blob = new Blob([wantedXml()], { type: 'application/xml' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `wanted-${new Date().toISOString().slice(0, 10)}.xml`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+document.getElementById('wantedCond').addEventListener('change', e => {
+  try { localStorage.setItem('wantedCond', e.target.value); } catch {}
+});
+
+(async () => {
+  try { const c = localStorage.getItem('wantedCond'); if (c) document.getElementById('wantedCond').value = c; } catch {}
+  try {
+    const [resp] = await Promise.all([fetch('/api/wanted'), ensureColors()]);
+    const d = await resp.json();
+    if (Array.isArray(d)) wanted = d;
+  } catch {}
+  renderWanted();
+})();
 </script>
 {% endblock %}

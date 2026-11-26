@@ -41,6 +41,10 @@ def get_db():
     db.execute("""CREATE TABLE IF NOT EXISTS hidden_colors (
         color_id INTEGER PRIMARY KEY
     )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS wanted_items (
+        position INTEGER NOT NULL,
+        data TEXT NOT NULL
+    )""")
     db.execute("""CREATE TABLE IF NOT EXISTS api_cache (
         cache_key TEXT PRIMARY KEY,
         data TEXT NOT NULL,
@@ -290,6 +294,57 @@ def api_get_hidden_colors():
     try:
         rows = db.execute("SELECT color_id FROM hidden_colors").fetchall()
         return jsonify([r[0] for r in rows])
+    finally:
+        db.close()
+
+
+WANTED_TYPES = {"PART", "MINIFIG", "SET", "GEAR", "BOOK", "CATALOG", "INSTRUCTION", "ORIGINAL_BOX"}
+
+
+@app.route("/api/wanted")
+def api_get_wanted():
+    """Önskelistan med delar som ska exporteras till en wanted-lista på BrickLink."""
+    db = get_db()
+    try:
+        rows = db.execute("SELECT data FROM wanted_items ORDER BY position").fetchall()
+        return jsonify([json.loads(r[0]) for r in rows])
+    finally:
+        db.close()
+
+
+@app.route("/api/wanted", methods=["PUT"])
+def api_set_wanted():
+    data = request.get_json(silent=True)
+    if not isinstance(data, list):
+        return jsonify({"error": "Förväntade en lista"}), 400
+    items = []
+    try:
+        for d in data:
+            item_type = str(d["type"])
+            if item_type not in WANTED_TYPES:
+                raise ValueError(f"okänd typ {item_type}")
+            qty = int(d["qty"])
+            if qty < 1:
+                raise ValueError("antal måste vara minst 1")
+            items.append({
+                "type": item_type,
+                "no": str(d["no"]).strip(),
+                "color_id": int(d.get("color_id") or 0),
+                "name": str(d.get("name", ""))[:200],
+                "qty": qty,
+                "figs": [str(f) for f in d.get("figs", [])][:100],
+            })
+            if not items[-1]["no"]:
+                raise ValueError("artikelnummer saknas")
+    except (KeyError, TypeError, ValueError) as e:
+        return jsonify({"error": f"Ogiltig rad i önskelistan: {e}"}), 400
+    db = get_db()
+    try:
+        db.execute("DELETE FROM wanted_items")
+        db.executemany("INSERT INTO wanted_items (position, data) VALUES (?, ?)",
+                       [(i, json.dumps(it)) for i, it in enumerate(items)])
+        db.commit()
+        return jsonify({"ok": True, "count": len(items)})
     finally:
         db.close()
 
